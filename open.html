@@ -1,0 +1,782 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>CHERRY vs LETTERMON (Catch)</title>
+  <style>
+    :root{
+  --scale: min(
+    5,
+    calc((100vw - 48px) / 160),
+    calc((100vh - 160px) / 144)
+  );
+
+  --bg: #f3d9ea;
+  --ink:#111;
+  --s0:#ffffff;
+  --s1:#cfcfcf;
+  --s2:#7f7f7f;
+  --s3:#111111;
+}
+
+
+    html,body{height:100%}
+    body{
+      margin:0;
+      background:#000;
+      display:flex;
+      align-items:center;
+      justify-content:center;
+      padding:18px;
+      box-sizing:border-box;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+      /* iOS: stop page gestures interfering */
+      overscroll-behavior: none;
+      touch-action: none;
+    }
+
+    .frame{
+      background:#0b0b0b;
+      padding:14px;
+      border-radius:18px;
+      border:2px solid #1b1b1b;
+      box-shadow:0 18px 60px rgba(0,0,0,.55);
+    }
+
+    .stack{
+      position:relative;
+      width: calc(160px * var(--scale));
+      height: calc(144px * var(--scale));
+    }
+
+    canvas{
+      width: calc(160px * var(--scale));
+      height: calc(144px * var(--scale));
+      image-rendering: pixelated;
+      image-rendering: crisp-edges;
+      background: var(--bg);
+      display:block;
+      border-radius:10px;
+      /* iOS: make taps go to the canvas, not scroll/zoom */
+      touch-action: none;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    .scanlines{
+      pointer-events:none;
+      position:absolute;
+      inset:0;
+      border-radius:10px;
+      background:
+        repeating-linear-gradient(
+          to bottom,
+          rgba(0,0,0,0.08),
+          rgba(0,0,0,0.08) 2px,
+          rgba(0,0,0,0) 2px,
+          rgba(0,0,0,0) 6px
+        );
+      mix-blend-mode:multiply;
+    }
+
+    .help{
+      margin-top:10px;
+      color:#d6d6d6;
+      font-size:12px;
+      display:flex;
+      justify-content:space-between;
+      gap:10px;
+      flex-wrap:wrap;
+      opacity:.9;
+    }
+    .help code{color:#fff}
+  </style>
+</head>
+<body>
+  <div class="frame">
+    <div class="stack">
+      <canvas id="game" width="160" height="144"></canvas>
+      <div class="scanlines"></div>
+    </div>
+
+
+<script>
+(() => {
+  const W=160, H=144;
+
+  // Battle-ish layout
+  const ENEMY_BOX = { x: 8,  y: 8,  w: 96, h: 30 };
+  const PLAYER_BOX= { x: 68, y: 78, w: 84, h: 34 };
+  const TEXT_BOX  = { x: 4,  y: 108,w: 152,h: 32 };
+  const MENU_BOX  = { x: 102,y: 108,w: 54, h: 32 };
+
+  // Positions
+  const ENEMY_POS = { x: 114, y: 40 };  // enemy sprite anchor
+
+  const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+  const css = (k)=>getComputedStyle(document.documentElement).getPropertyValue(k).trim();
+  const PAL = {
+    bg: css("--bg"),
+    ink: css("--ink"),
+    s0: css("--s0"),
+    s1: css("--s1"),
+    s2: css("--s2"),
+    s3: css("--s3"),
+  };
+
+  const canvas = document.getElementById("game");
+  const ctx = canvas.getContext("2d");
+  ctx.imageSmoothingEnabled = false;
+
+  // Keys (desktop support kept)
+  const keys = new Set();
+  window.addEventListener("keydown",(e)=>{
+    if (["ArrowUp","ArrowDown","ArrowLeft","ArrowRight"," ","Enter"].includes(e.key)) e.preventDefault();
+    keys.add(e.key);
+  },{passive:false});
+  window.addEventListener("keyup",(e)=>keys.delete(e.key));
+
+  // iPhone/Touch input: tap anywhere to act
+  let tapAction = false;
+  const onTap = (e) => {
+    e.preventDefault();
+    tapAction = true;
+  };
+  // Use pointer events when available; also add touchstart as fallback for older iOS
+  canvas.addEventListener("pointerdown", onTap, {passive:false});
+  canvas.addEventListener("touchstart", onTap, {passive:false});
+  // Optional: allow tapping outside the canvas too
+  window.addEventListener("pointerdown", onTap, {passive:false});
+  window.addEventListener("touchstart", onTap, {passive:false});
+
+  // Small 5x7 font
+  const FONT_5x7 = {
+    "A":[ "01110","10001","10001","11111","10001","10001","10001" ],
+    "B":[ "11110","10001","10001","11110","10001","10001","11110" ],
+    "C":[ "01111","10000","10000","10000","10000","10000","01111" ],
+    "D":[ "11110","10001","10001","10001","10001","10001","11110" ],
+    "E":[ "11111","10000","11110","10000","10000","10000","11111" ],
+    "F":[ "11111","10000","11110","10000","10000","10000","10000" ],
+    "G":[ "01111","10000","10000","10011","10001","10001","01111" ],
+    "H":[ "10001","10001","11111","10001","10001","10001","10001" ],
+    "I":[ "11111","00100","00100","00100","00100","00100","11111" ],
+    "J":[ "00111","00010","00010","00010","00010","10010","01100" ],
+    "K":[ "10001","10010","10100","11000","10100","10010","10001" ],
+    "L":[ "10000","10000","10000","10000","10000","10000","11111" ],
+    "M":[ "10001","11011","10101","10001","10001","10001","10001" ],
+    "N":[ "10001","11001","10101","10011","10001","10001","10001" ],
+    "O":[ "01110","10001","10001","10001","10001","10001","01110" ],
+    "P":[ "11110","10001","10001","11110","10000","10000","10000" ],
+    "Q":[ "01110","10001","10001","10001","10101","10010","01101" ],
+    "R":[ "11110","10001","10001","11110","10010","10001","10001" ],
+    "S":[ "01111","10000","10000","01110","00001","00001","11110" ],
+    "T":[ "11111","00100","00100","00100","00100","00100","00100" ],
+    "U":[ "10001","10001","10001","10001","10001","10001","01110" ],
+    "V":[ "10001","10001","10001","10001","01010","01010","00100" ],
+    "W":[ "10001","10001","10001","10001","10101","11011","10001" ],
+    "X":[ "10001","01010","00100","00100","00100","01010","10001" ],
+    "Y":[ "10001","01010","00100","00100","00100","00100","00100" ],
+    "Z":[ "11111","00001","00010","00100","01000","10000","11111" ],
+
+    "0":[ "01110","10001","10011","10101","11001","10001","01110" ],
+    "1":[ "00100","01100","00100","00100","00100","00100","01110" ],
+    "2":[ "01110","10001","00001","00010","00100","01000","11111" ],
+    "3":[ "11110","00001","00001","01110","00001","00001","11110" ],
+    "4":[ "00010","00110","01010","10010","11111","00010","00010" ],
+    "5":[ "11111","10000","11110","00001","00001","10001","01110" ],
+    "6":[ "00110","01000","10000","11110","10001","10001","01110" ],
+    "7":[ "11111","00001","00010","00100","01000","01000","01000" ],
+    "8":[ "01110","10001","10001","01110","10001","10001","01110" ],
+    "9":[ "01110","10001","10001","01111","00001","00010","01100" ],
+
+    ":":[ "00000","00100","00100","00000","00100","00100","00000" ],
+    "/":[ "00001","00010","00100","01000","10000","00000","00000" ],
+    ".":[ "00000","00000","00000","00000","00000","00100","00100" ],
+    "-":[ "00000","00000","00000","11111","00000","00000","00000" ],
+    "!":[ "00100","00100","00100","00100","00100","00000","00100" ],
+    "?":[ "01110","10001","00001","00010","00100","00000","00100" ],
+    " ":[ "00000","00000","00000","00000","00000","00000","00000" ],
+    "♥":[ "01010","11111","11111","11111","01110","00100","00000" ],
+  };
+
+  function drawText(text, x, y, color = PAL.ink, scale=1){
+    ctx.fillStyle = color;
+    let cx = x;
+    for (const ch0 of String(text)){
+      const up = ch0.toUpperCase();
+      const ch = FONT_5x7[ch0] ? ch0 : (FONT_5x7[up] ? up : "?");
+      const g = FONT_5x7[ch];
+      for (let r=0;r<7;r++){
+        for (let c=0;c<5;c++){
+          if (g[r][c]==="1") ctx.fillRect(cx + c*scale, y + r*scale, scale, scale);
+        }
+      }
+      cx += 6*scale;
+    }
+  }
+
+  function drawPokeBox(x,y,w,h){
+    ctx.fillStyle = PAL.ink;
+    ctx.fillRect(x,y,w,h);
+    ctx.fillStyle = PAL.bg;
+    ctx.fillRect(x+2,y+2,w-4,h-4);
+
+    ctx.fillStyle = PAL.ink;
+    ctx.fillRect(x+3,y+3,w-6,1);
+    ctx.fillRect(x+3,y+h-4,w-6,1);
+    ctx.fillRect(x+3,y+3,1,h-6);
+    ctx.fillRect(x+w-4,y+3,1,h-6);
+  }
+
+  function drawHPBar(x,y,w,ratio){
+    drawPokeBox(x,y,w,6);
+    const innerW = w-6;
+    const fill = Math.max(0, Math.min(innerW, Math.floor(innerW*ratio)));
+    ctx.fillStyle = PAL.ink;
+    for (let i=0;i<fill;i++){
+      if ((i&1)===0) ctx.fillRect(x+4+i, y+3, 1, 2);
+    }
+  }
+
+  // Locked LETTERMON: M icon + 2 eyes
+  function drawLetterMon(x, y){
+    const M_ICON = [
+      "1000001",
+      "1100011",
+      "1010101",
+      "1001001",
+      "1000001",
+      "1000001",
+      "1000001",
+    ];
+
+    ctx.fillStyle = PAL.ink;
+    for (let r = 0; r < 7; r++){
+      for (let c = 0; c < 7; c++){
+        if (M_ICON[r][c] === "1"){
+          ctx.fillRect(x + c, y + r, 1, 1);
+        }
+      }
+    }
+    ctx.fillRect(x + 2, y + 2, 1, 1);
+    ctx.fillRect(x + 4, y + 2, 1, 1);
+  }
+
+  // Original trainer sprite (kept)
+  function drawTrainerFront(ax, ay){
+    const x = Math.round(ax - 8);
+    const y = Math.round(ay - 22);
+
+    const put = (rows, color) => {
+      ctx.fillStyle = color;
+      for (let r=0;r<rows.length;r++){
+        for (let c=0;c<rows[r].length;c++){
+          if (rows[r][c]==="1") ctx.fillRect(x+c, y+r, 1, 1);
+        }
+      }
+    };
+
+    put([
+      "0000011111100000",
+      "0000111111110000",
+      "0001111111111000",
+      "0011111111111100",
+      "0011111111111100",
+      "0011111111111100",
+      "0001111111111000",
+      "0000111111110000",
+      "0000111111110000",
+      "0001111111111000",
+      "0011111111111100",
+      "0011111111111100",
+      "0011111111111100",
+      "0001111111111000",
+      "0000111111110000",
+      "0000111111110000",
+      "0001111111111000",
+      "0011111111111100",
+      "0011111111111100",
+      "0011111111111100",
+      "0001111111111000",
+      "0000111111110000",
+      "0000011111100000",
+      "0000001111000000",
+    ], PAL.ink);
+
+    put([
+      "0000001111000000",
+      "0000011111100000",
+      "0000111111110000",
+      "0001111111111000",
+      "0001111111111000",
+      "0000111111110000",
+      "0000011111100000",
+      "0000011111100000",
+      "0000011111100000",
+      "0000111111110000",
+      "0001111111111000",
+      "0001111111111000",
+      "0001111111111000",
+      "0000111111110000",
+      "0000011111100000",
+      "0000011111100000",
+      "0000111111110000",
+      "0001111111111000",
+      "0001111111111000",
+      "0001111111111000",
+      "0000111111110000",
+      "0000011111100000",
+      "0000001111000000",
+      "0000000110000000",
+    ], PAL.s1);
+
+    put([
+      "0000000000000000",
+      "0000001111000000",
+      "0000011111100000",
+      "0000011111100000",
+      "0000001111000000",
+      "0000000110000000",
+      "0000001111000000",
+      "0000001111000000",
+      "0000000110000000",
+      "0000001111000000",
+      "0000011111100000",
+      "0000011111100000",
+      "0000011111100000",
+      "0000001111000000",
+      "0000000110000000",
+      "0000000110000000",
+      "0000001111000000",
+      "0000011111100000",
+      "0000011111100000",
+      "0000011111100000",
+      "0000001111000000",
+      "0000000110000000",
+      "0000000000000000",
+      "0000000000000000",
+    ], PAL.s2);
+
+    ctx.fillStyle = PAL.s0;
+    ctx.fillRect(x+7, y+6, 1, 1);
+    ctx.fillRect(x+9, y+6, 1, 1);
+  }
+
+  // Pokéball (original look)
+  function drawBall(x,y){
+    const cx=Math.round(x), cy=Math.round(y), r=4;
+    for (let dy=-r;dy<=r;dy++){
+      for (let dx=-r;dx<=r;dx++){
+        const d=dx*dx+dy*dy;
+        if (d<=r*r){
+          if (d>=(r-1)*(r-1)){
+            ctx.fillStyle = PAL.ink;
+            ctx.fillRect(cx+dx, cy+dy, 1, 1);
+          } else {
+            ctx.fillStyle = (dy<=0) ? PAL.s0 : PAL.s1;
+            ctx.fillRect(cx+dx, cy+dy, 1, 1);
+          }
+        }
+      }
+    }
+    ctx.fillStyle = PAL.ink;
+    ctx.fillRect(cx-r, cy, r*2+1, 1);
+    ctx.fillRect(cx-1, cy-1, 3, 3);
+    ctx.fillStyle = PAL.s0;
+    ctx.fillRect(cx, cy, 1, 1);
+  }
+
+  function ditherOval(cx, cy, rx, ry){
+    cx = Math.round(cx); cy = Math.round(cy);
+    ctx.fillStyle = PAL.ink;
+    for (let y=-ry;y<=ry;y++){
+      for (let x=-rx;x<=rx;x++){
+        const v = (x*x)/(rx*rx) + (y*y)/(ry*ry);
+        if (v<=1 && (((x+y)&1)===0)){
+          ctx.fillRect(cx+x, cy+y, 1, 1);
+        }
+      }
+    }
+  }
+
+  function dottedLine(x0,y0,x1,y1){
+    ctx.fillStyle = PAL.ink;
+    x0=Math.round(x0); y0=Math.round(y0);
+    x1=Math.round(x1); y1=Math.round(y1);
+    const dx=Math.abs(x1-x0), sx=x0<x1?1:-1;
+    const dy=-Math.abs(y1-y0), sy=y0<y1?1:-1;
+    let err=dx+dy, n=0;
+    while(true){
+      if ((n++ & 1)===0) ctx.fillRect(x0,y0,1,1);
+      if (x0===x1 && y0===y1) break;
+      const e2=2*err;
+      if (e2>=dy){ err+=dy; x0+=sx; }
+      if (e2<=dx){ err+=dx; y0+=sy; }
+    }
+  }
+
+  function hitEnemy(b){
+    const rx = enemy.x, ry = enemy.y;
+    const rw = 7, rh = 7;
+    const closestX = clamp(b.x, rx, rx+rw);
+    const closestY = clamp(b.y, ry, ry+rh);
+    const dx = b.x - closestX;
+    const dy = b.y - closestY;
+    return dx*dx + dy*dy <= b.r*b.r;
+  }
+
+  // Typewriter message system + menu visibility
+  let msgFull = ["", ""];
+  let msgShown = ["", ""];
+  let msgChars = 0;
+  let msgDone = true;
+  let menuVisible = true;
+  let menuAfterTyping = true;
+
+  function setMessage(lines, { menuAfter=true, instant=false } = {}){
+    msgFull = [String(lines[0] ?? ""), String(lines[1] ?? "")];
+    msgShown = ["", ""];
+    msgChars = 0;
+    msgDone = !!instant;
+    menuAfterTyping = !!menuAfter;
+    menuVisible = instant ? !!menuAfter : false;
+
+    if (instant){
+      msgShown[0] = msgFull[0];
+      msgShown[1] = msgFull[1];
+    }
+  }
+
+  function updateMessage(dt){
+    if (msgDone) return;
+    const cps = 40;
+    msgChars += cps * dt;
+
+    const total0 = msgFull[0].length;
+    const total1 = msgFull[1].length;
+    const n = Math.floor(msgChars);
+
+    if (n <= total0){
+      msgShown[0] = msgFull[0].slice(0, n);
+      msgShown[1] = "";
+    } else {
+      const n1 = n - total0 - 1;
+      msgShown[0] = msgFull[0];
+      msgShown[1] = msgFull[1].slice(0, Math.max(0, n1));
+    }
+
+    if (n >= total0 + 1 + total1){
+      msgDone = true;
+      if (menuAfterTyping) menuVisible = true;
+    }
+  }
+
+  // State
+  let t=0;
+  let cherry = { x: 116, aim: -0.78 };
+  let enemy = spawnEnemy();
+
+  let ball = null;
+  let capture = null;
+
+  let caught = false;
+  let mode = "MENU";
+
+  function spawnEnemy(){
+    return { hp: 1.0, x: ENEMY_POS.x, y: ENEMY_POS.y, vx: 0.35 };
+  }
+
+  function resetAll(){
+    t=0;
+    cherry = { x: 116, aim: -0.78 };
+    enemy = spawnEnemy();
+    ball = null;
+    capture = null;
+    caught = false;
+    mode = "MENU";
+    setMessage(["A WILD LETTERMON APPEARED!",""], { menuAfter:true, instant:false });
+  }
+
+  function consume(k){ keys.delete(k); }
+
+  function doCatch(){
+    if (ball || capture || mode === "CAUGHT") return;
+
+    mode = "THROWING";
+    menuVisible = false;
+
+    setMessage(["CHERRY USED POKEBALL!",""], { menuAfter:false, instant:true });
+
+    const speed = 95;
+    const startX = cherry.x - 14;
+    const startY = 92;
+
+    ball = {
+      x: startX, y: startY, r: 4,
+      vx: Math.cos(cherry.aim)*speed,
+      vy: Math.sin(cherry.aim)*speed,
+    };
+  }
+
+  function startCapture(){
+    const ex = enemy.x, ey = enemy.y;
+    const groundY = (ey + 14);
+
+    capture = {
+      phase: "FLASH",
+      t: 0,
+      ex, ey,
+      bx: ex + 4,
+      by: ey + 8,
+      groundY,
+      enemyScale: 1,
+      flashOn: true,
+      shakesDone: 0,
+      shakeDir: 1,
+      wobbleX: 0,
+      clickTimer: 0,
+      snapTimer: 0
+    };
+
+    caught = true;
+    ball = null;
+    menuVisible = false;
+  }
+
+  function finishCapture(){
+    mode = "CAUGHT";
+    menuVisible = false;
+    setMessage(["GOTCHA!","WILL U BE MY VALENTINE♥"], { menuAfter:false, instant:true });
+    if (capture) capture.phase = "DONE";
+  }
+
+  function updateProjectileAndCapture(dt){
+    if (ball){
+      const g = 170;
+      ball.vy += g*dt;
+      ball.x += ball.vx*dt;
+      ball.y += ball.vy*dt;
+
+      if (hitEnemy(ball)){ startCapture(); return; }
+      if (ball.x < -10 || ball.x > W+10 || ball.y > H+10){ startCapture(); return; }
+    }
+
+    if (!capture) return;
+
+    capture.t += dt;
+
+    if (capture.clickTimer > 0){
+      capture.clickTimer -= dt;
+      if (capture.clickTimer <= 0 && mode !== "CAUGHT"){
+        setMessage(["CHERRY USED POKEBALL!",""], { menuAfter:false, instant:true });
+      }
+    }
+
+    if (capture.phase === "FLASH"){
+      const flashes = Math.floor(capture.t / 0.04);
+      capture.flashOn = (flashes % 2) === 0;
+      if (capture.t >= 0.24){ capture.phase = "SUCK"; capture.t = 0; }
+      return;
+    }
+
+    if (capture.phase === "SUCK"){
+      const p = Math.min(1, capture.t / 0.34);
+      capture.enemyScale = 1 - 0.92 * p;
+      if (p >= 1){ capture.phase = "SNAP"; capture.t = 0; capture.snapTimer = 0; }
+      return;
+    }
+
+    if (capture.phase === "SNAP"){
+      capture.snapTimer += dt;
+      if (capture.snapTimer >= 0.08){ capture.phase = "DROP"; capture.t = 0; }
+      return;
+    }
+
+    if (capture.phase === "DROP"){
+      const fall = 160;
+      capture.by += fall * dt;
+      if (capture.by >= capture.groundY){
+        capture.by = capture.groundY;
+        capture.phase = "SHAKE";
+        capture.t = 0;
+        capture.shakesDone = 0;
+        capture.shakeDir = 1;
+        capture.wobbleX = 0;
+        setMessage(["CHERRY USED POKEBALL!",""], { menuAfter:false, instant:true });
+      }
+      return;
+    }
+
+    if (capture.phase === "SHAKE"){
+      const shakePeriod = 0.34;
+      const local = capture.t % shakePeriod;
+      const wobble = Math.sin((local / shakePeriod) * Math.PI * 2) * 2;
+      capture.wobbleX = wobble * capture.shakeDir;
+
+      if (capture.t >= shakePeriod){
+        capture.t = 0;
+        capture.shakesDone++;
+        capture.shakeDir *= -1;
+        capture.wobbleX = 0;
+
+        if (capture.shakesDone < 3){
+          setMessage(["CHERRY USED POKEBALL!","CLICK!"], { menuAfter:false, instant:true });
+          capture.clickTimer = 0.18;
+        }
+
+        if (capture.shakesDone >= 3){
+          finishCapture();
+        }
+      }
+      return;
+    }
+  }
+
+  // Loop
+  let last = performance.now();
+  function frame(now){
+    const dt = Math.min(0.033, (now-last)/1000);
+    last = now;
+    tick(dt);
+    draw();
+    requestAnimationFrame(frame);
+  }
+
+  function tick(dt){
+    t += dt;
+
+    if (keys.has("r") || keys.has("R")){
+      consume("r"); consume("R");
+      resetAll();
+      return;
+    }
+
+    const left  = keys.has("ArrowLeft") || keys.has("a") || keys.has("A");
+    const right = keys.has("ArrowRight")|| keys.has("d") || keys.has("D");
+    const up    = keys.has("ArrowUp")   || keys.has("w") || keys.has("W");
+    const down  = keys.has("ArrowDown") || keys.has("s") || keys.has("S");
+    const keyAction = keys.has(" ") || keys.has("Enter");
+
+    const inCapture = !!capture && capture.phase !== "DONE";
+
+    if (!inCapture){
+      cherry.x += (right ? 50*dt : 0) + (left ? -50*dt : 0);
+      cherry.x = clamp(cherry.x, 108, 140);
+
+      if (up)   cherry.aim -= 1.4*dt;
+      if (down) cherry.aim += 1.4*dt;
+      cherry.aim = clamp(cherry.aim, -1.15, -0.25);
+    }
+
+    // Tap anywhere triggers action (iPhone)
+    const action = tapAction || keyAction;
+    if (tapAction) tapAction = false;
+
+    // Only allow catch when menu is visible and message finished typing
+    if (mode === "MENU" && menuVisible && msgDone && action){
+      if (keyAction){ consume(" "); consume("Enter"); }
+      doCatch();
+    }
+
+    if (!caught && !capture){
+      enemy.x += enemy.vx * (dt*60);
+      if (enemy.x < 104){ enemy.x = 104; enemy.vx = Math.abs(enemy.vx); }
+      if (enemy.x > 124){ enemy.x = 124; enemy.vx = -Math.abs(enemy.vx); }
+      enemy.y = ENEMY_POS.y + Math.sin(t*2.2)*1.0;
+    }
+
+    updateProjectileAndCapture(dt);
+    updateMessage(dt);
+  }
+
+  function draw(){
+    ctx.fillStyle = PAL.bg;
+    ctx.fillRect(0,0,W,H);
+
+    const enemyX = capture ? capture.ex : enemy.x;
+    const enemyY = capture ? capture.ey : enemy.y;
+
+    ditherOval(enemyX+3, enemyY+14, 22, 8);
+    ditherOval(cherry.x-6, 95, 26, 9);
+
+    if (capture && (capture.phase === "FLASH" || capture.phase === "SUCK")){
+      if (!(capture.phase === "FLASH" && !capture.flashOn)){
+        const s = (capture.phase === "SUCK") ? capture.enemyScale : 1;
+        ctx.save();
+        const cx = capture.ex + 3.5;
+        const cy = capture.ey + 3.5;
+        ctx.translate(cx, cy);
+        ctx.scale(s, s);
+        ctx.translate(-cx, -cy);
+        drawLetterMon(capture.ex, capture.ey);
+        ctx.restore();
+      }
+    } else {
+      if (!capture) drawLetterMon(enemy.x, enemy.y);
+    }
+
+    drawTrainerFront(cherry.x, 102);
+
+    // enemy HUD
+    drawPokeBox(ENEMY_BOX.x, ENEMY_BOX.y, ENEMY_BOX.w, ENEMY_BOX.h);
+    drawText("LETTERMON", ENEMY_BOX.x+8, ENEMY_BOX.y+6, PAL.ink, 1);
+    drawText("L5",        ENEMY_BOX.x+72,ENEMY_BOX.y+6, PAL.ink, 1);
+    drawText("HP:",       ENEMY_BOX.x+8, ENEMY_BOX.y+18, PAL.ink, 1);
+    drawHPBar(ENEMY_BOX.x+28, ENEMY_BOX.y+17, 62, 1.0);
+
+    // player HUD
+    drawPokeBox(PLAYER_BOX.x, PLAYER_BOX.y, PLAYER_BOX.w, PLAYER_BOX.h);
+    drawText("CHERRY", PLAYER_BOX.x+8, PLAYER_BOX.y+6, PAL.ink, 1);
+    drawText("L100",   PLAYER_BOX.x+56,PLAYER_BOX.y+6, PAL.ink, 1);
+    drawText("HP:",    PLAYER_BOX.x+8, PLAYER_BOX.y+18, PAL.ink, 1);
+    drawHPBar(PLAYER_BOX.x+28, PLAYER_BOX.y+17, 48, 0.78);
+
+    // text box
+    drawPokeBox(TEXT_BOX.x, TEXT_BOX.y, TEXT_BOX.w, TEXT_BOX.h);
+
+    // clip so text never renders under menu box
+    ctx.save();
+    ctx.beginPath();
+    const rightCut = (mode === "MENU" && menuVisible) ? (MENU_BOX.w + 4) : 0;
+    ctx.rect(TEXT_BOX.x+4, TEXT_BOX.y+4, TEXT_BOX.w-8-rightCut, TEXT_BOX.h-8);
+    ctx.clip();
+
+    drawText(msgShown[0]||"", TEXT_BOX.x+10, TEXT_BOX.y+8, PAL.ink, 1);
+    if (msgShown[1]) drawText(msgShown[1], TEXT_BOX.x+10, TEXT_BOX.y+18, PAL.ink, 1);
+
+    ctx.restore();
+
+    // menu box only after typing finishes
+    if (mode === "MENU" && menuVisible){
+      drawPokeBox(MENU_BOX.x, MENU_BOX.y, MENU_BOX.w, MENU_BOX.h);
+      drawText("CATCH", MENU_BOX.x+14, MENU_BOX.y+13, PAL.ink, 1);
+
+      ctx.fillStyle = PAL.ink;
+      ctx.fillRect(MENU_BOX.x+8, MENU_BOX.y+15, 2, 2);
+      ctx.fillRect(MENU_BOX.x+10, MENU_BOX.y+16, 2, 1);
+    }
+
+    if (!ball && !capture && mode === "MENU" && menuVisible){
+      const ax = cherry.x - 14;
+      const ay = 92;
+      const len = 22;
+      const ex = ax + Math.cos(cherry.aim)*len;
+      const ey = ay + Math.sin(cherry.aim)*len;
+      dottedLine(ax,ay,ex,ey);
+    }
+
+    if (ball) drawBall(ball.x, ball.y);
+
+    if (capture && capture.phase !== "FLASH" && capture.phase !== "SUCK"){
+      const wob = (capture.phase === "SHAKE") ? (capture.wobbleX || 0) : 0;
+      drawBall(capture.bx + wob, capture.by);
+    }
+  }
+
+  // start
+  resetAll();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
